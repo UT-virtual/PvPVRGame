@@ -35,18 +35,23 @@ public class OtherPlayerHealthBar : NetworkBehaviour
         }
 
         // 自分のHPバーは表示しない
-        SetBarVisible(!Object.HasInputAuthority);
+        SetBarVisible(!Object.HasInputAuthority && !playerHealth.IsDead);
 
         UpdateHealthBar();
     }
 
     private void LateUpdate()
     {
-        if (Object == null || barRoot == null || playerHealth == null)
+        if (Object == null || !Object.IsValid || barRoot == null || playerHealth == null || playerHealth.IsDead)
+        {
+            SetBarVisible(false);
             return;
+        }
 
         // 自分のHPバーは非表示
-        if (Object.HasInputAuthority)
+        SpectatorCameraController spectator = SpectatorCameraController.Instance;
+        if (Object.HasInputAuthority ||
+            (spectator != null && spectator.IsSpectatingActive && spectator.CurrentSpectatorTarget == playerHealth))
         {
             SetBarVisible(false);
             return;

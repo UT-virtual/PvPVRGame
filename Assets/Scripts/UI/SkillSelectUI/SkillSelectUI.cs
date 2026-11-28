@@ -10,11 +10,27 @@ public class SkillSelectUI : MonoBehaviour
     [SerializeField] private SkillCardUI[] skillCards = new SkillCardUI[4];
 
     private NetworkLauncher networkLauncher;
+    private SkillHudUI skillIconSource;
     private bool wasShowing;
     private float remainingTime;
 
     private void Awake()
     {
+        if (operationText != null) operationText.gameObject.SetActive(false);
+        if (titleText != null && timerText != null)
+        {
+            RectTransform title = titleText.rectTransform;
+            RectTransform timer = timerText.rectTransform;
+            timer.anchorMin = title.anchorMin;
+            timer.anchorMax = title.anchorMax;
+            timer.pivot = title.pivot;
+            timer.sizeDelta = title.sizeDelta;
+            // 文字の中央はRectTransformだけでなくTMPの余白にも左右される。
+            // 見出しと同じ描画領域にそろえて、残り秒数をその真上へ置く。
+            timerText.margin = titleText.margin;
+            timerText.alignment = titleText.alignment;
+            timer.anchoredPosition = title.anchoredPosition + Vector2.up * (title.rect.height + 10f);
+        }
         SetVisible(false);
     }
 
@@ -104,9 +120,9 @@ public class SkillSelectUI : MonoBehaviour
 
     private void SetSkillSelectionControlsVisible(bool visible)
     {
-        if (operationText != null && operationText.gameObject.activeSelf != visible)
+        if (operationText != null && operationText.gameObject.activeSelf)
         {
-            operationText.gameObject.SetActive(visible);
+            operationText.gameObject.SetActive(false);
         }
 
         if (skillCards == null)
@@ -156,7 +172,9 @@ public class SkillSelectUI : MonoBehaviour
 
             PlayerSkillType skill = roundManager.GetSkillOption(i, selectionStep);
 
-            skillCards[i].SetSkill(i, skill);
+            if (skillIconSource == null)
+                skillIconSource = FindFirstObjectByType<SkillHudUI>(FindObjectsInactive.Include);
+            skillCards[i].SetSkill(i, skill, skillIconSource != null ? skillIconSource.GetIcon(skill) : null);
             skillCards[i].SetSelected(i == selectedSlot);
         }
     }

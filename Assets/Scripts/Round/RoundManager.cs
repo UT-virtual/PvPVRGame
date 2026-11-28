@@ -8,6 +8,8 @@ using UnityEngine;
 /// 同期する試合フェーズと、準備・スキル選択・戦闘・結果表示をつなぐ窓口を持つ。
 /// StateAuthority側の参加者管理と進行を各Controllerへ委譲し、各端末のUIは同期フェーズと結果通知RPCで更新する。
 /// </summary>
+/// 
+
 public class RoundManager : NetworkBehaviour, IAfterTick
 {
     public static RoundManager Instance { get; private set; }
@@ -73,7 +75,6 @@ public class RoundManager : NetworkBehaviour, IAfterTick
     {
         PlayerSkillType.DoubleJump,
         PlayerSkillType.RapidFire,
-        PlayerSkillType.BulletSpeedUp,
         PlayerSkillType.DamageReduction,
         PlayerSkillType.XRayVision,
         PlayerSkillType.MoveSpeedUp,
@@ -81,7 +82,6 @@ public class RoundManager : NetworkBehaviour, IAfterTick
         PlayerSkillType.Shrink,
         PlayerSkillType.DelayedDamageInvincible,
         PlayerSkillType.InstantReload,
-        PlayerSkillType.GravityBurstReload,
         PlayerSkillType.HeavyBulletReload,
         PlayerSkillType.NextShotDamageBoost
     };
@@ -106,13 +106,17 @@ public class RoundManager : NetworkBehaviour, IAfterTick
     [SerializeField] private BattleStartUI battleStartUI;
     [SerializeField] private RoundEndUI roundEndUI;
     [SerializeField] private FinalResultUI finalResultUI;
+    [SerializeField] private FinalDuelUI finalDuelUI;
 
     [Header("Debug Spectator Dummy")]
     [SerializeField] private bool countDebugSpectatorDummiesAsAlive = false;
 
+    [Header("Debug Final Result")]
+    [SerializeField] private TeamColor debugFinalResultWinnerTeam = TeamColor.Red;
     [Header("Round Effect UI")]
     [SerializeField] private RoundEffectUI roundEffectUI;
 
+   
     // 接続者の一覧と役割はキャラクターの有無と分け、観戦者も全端末の待機一覧へ載せる。
     [Networked, Capacity(NetworkSessionController.MaxConnectionCount)]
     public NetworkDictionary<PlayerRef, ParticipantRole> ConnectedParticipants => default;
@@ -266,6 +270,9 @@ public class RoundManager : NetworkBehaviour, IAfterTick
             return;
         }
 
+        // 次のラウンド開始時に撃破UIを消す
+        RPC_HideKillNotification();
+
         // 5分の1の確率でラウンド効果を発生させる
         bool effectOccurs = UnityEngine.Random.Range(0, 5) == 0;
 
@@ -338,9 +345,27 @@ public class RoundManager : NetworkBehaviour, IAfterTick
         Debug.Log($"[RoundManager] Round Effect: {effect}");
         if (roundEffectUI != null)
         {
-            roundEffectUI.ShowEffect(effect, 3.0f);
+            roundEffectUI.ShowEffect(effect, roundEffectDisplayDuration);
         }
         // ここでRoundEffect UIを表示
+    }
+
+    [Rpc(RpcSources.StateAuthority, RpcTargets.All)]
+    private void RPC_HideKillNotification()
+    {
+        KillNotificationUI[] notifications =
+            FindObjectsByType<KillNotificationUI>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None
+            );
+
+        foreach (KillNotificationUI ui in notifications)
+        {
+            if (ui != null)
+            {
+                ui.HideKillNotification();
+            }
+        }
     }
 
     public int SkillOptionSlotCount =>
@@ -666,6 +691,12 @@ public class RoundManager : NetworkBehaviour, IAfterTick
             ? TickTimer.CreateFromSeconds(Runner, Mathf.Max(0f, startAfterAllSkillsSelectedDelay))
             : TickTimer.None;
         phase = value;
+
+        // フェーズ確定後に判定し、最初から2人のラウンドでも演出を開始する。
+        if (value == GamePhase.RoundPlaying)
+        {
+            flowController.CheckFinalDuelAtRoundStart();
+        }
     }
 
     private void ResetHappening()
@@ -771,6 +802,10 @@ public class RoundManager : NetworkBehaviour, IAfterTick
             projectileCleaner,
             RPC_ShowRoundEndUI,
             RPC_HideRoundEndUI,
+
+            // FINAL DUEL表示RPCを追加
+            RPC_ShowFinalDuel,
+
             RPC_ShowFinalResultUI,
             RPC_HideFinalResultUI,
             ShowWaitingRoomUI,
@@ -866,6 +901,19 @@ public class RoundManager : NetworkBehaviour, IAfterTick
         {
             flowController.CheckRoundEnd();
         }
+    }
+
+    /// <summary>接続者のEsc要求で試合を中断する。Runnerや参加者の接続は維持する。</summary>
+    [Rpc(RpcSources.All, RpcTargets.StateAuthority, HostMode = RpcHostMode.SourceIsHostPlayer)]
+    public void RPC_RequestReturnToWaiting(int roundVersion, RpcInfo info = default)
+    {
+        if (!IsNetworkReady || !Object.HasStateAuthority || !IsRoundPlaying ||
+            roundVersion != DamageRoundVersion || info.Source == PlayerRef.None ||
+            !ConnectedParticipants.ContainsKey(info.Source)) return;
+
+        flowController.AbortMatchToWaiting();
+        RPC_HideKillNotification();
+        RPC_HideFinalDuel();
     }
 
     public bool IsPlayerReady(PlayerHealth player)
@@ -1047,6 +1095,48 @@ public class RoundManager : NetworkBehaviour, IAfterTick
         uiController.HideFinalResultUI();
     }
 
+    [Rpc(RpcSources.StateAuthority, RpcTargets.All)]
+    private void RPC_HideFinalDuel()
+    {
+        FinalDuelUI ui = finalDuelUI != null ? finalDuelUI :
+            FindFirstObjectByType<FinalDuelUI>(FindObjectsInactive.Include);
+        if (ui != null) ui.HideFinalDuel();
+    }
+
+    [Rpc(RpcSources.StateAuthority, RpcTargets.All)]
+    private void RPC_ShowFinalDuel()
+    {
+        FinalDuelUI ui = finalDuelUI;
+
+        if (ui == null)
+        {
+            ui = FindFirstObjectByType<FinalDuelUI>(
+                FindObjectsInactive.Include
+            );
+        }
+
+        if (ui == null)
+        {
+            Debug.LogWarning("[RoundManager] FinalDuelUI not found.");
+            return;
+        }
+
+        // FINAL DUELの親階層を有効化
+        Transform current = ui.transform;
+
+        while (current != null)
+        {
+            if (!current.gameObject.activeSelf)
+            {
+                current.gameObject.SetActive(true);
+            }
+
+            current = current.parent;
+        }
+
+        ui.ShowFinalDuel();
+    }
+
     private void TryStartFirstRound()
     {
         if (!IsWaitingForReady)
@@ -1120,4 +1210,27 @@ public class RoundManager : NetworkBehaviour, IAfterTick
     {
         debugLogger.LogSpawnPointSettings(spawnController.GetAvailableSpawnPoints());
     }
+
+#if UNITY_EDITOR
+    [ContextMenu("Test Final Result UI")]
+    private void TestFinalResultUI()
+    {
+        if (Object == null || !Object.HasStateAuthority)
+        {
+            Debug.LogWarning(
+                "[RoundManager] Final Result test can only be executed by State Authority."
+            );
+            return;
+        }
+
+        int winnerTeamMask = 1 << (int)debugFinalResultWinnerTeam;
+
+        Debug.Log(
+            $"[RoundManager] Testing Final Result UI. " +
+            $"Winner={debugFinalResultWinnerTeam}, Mask={winnerTeamMask}"
+        );
+
+        RPC_ShowFinalResultUI(winnerTeamMask);
+    }
+#endif
 }
